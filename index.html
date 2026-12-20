@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>방송 게시판</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#1c1f24;--sub:#6b7280;--line:#e3e6ea;--accent:#3b5bdb}
+@media (prefers-color-scheme:dark){:root{--bg:#14161a;--card:#1d2026;--ink:#e8eaed;--sub:#9aa1ab;--line:#2c3139;--accent:#7c93f5}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Pretendard","Noto Sans KR",system-ui,sans-serif;line-height:1.55}
+header{background:var(--card);border-bottom:1px solid var(--line)}
+header div{max-width:760px;margin:0 auto;padding:14px 16px}
+header a{color:var(--ink);text-decoration:none;font-weight:700;font-size:1.1rem}
+main{max-width:760px;margin:0 auto;padding:16px}
+a{color:var(--accent)}
+h2{font-size:1.05rem;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px}
+.list a.item{display:flex;justify-content:space-between;gap:10px;padding:10px 4px;border-bottom:1px solid var(--line);text-decoration:none;color:var(--ink)}
+.list a.item:last-child{border-bottom:0}
+.list a.item:hover{background:var(--bg)}
+.meta{color:var(--sub);font-size:.82rem;white-space:nowrap}
+.desc{color:var(--sub);font-size:.88rem}
+input,textarea,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;width:100%}
+textarea{min-height:110px;resize:vertical}
+button{width:auto;background:var(--accent);color:#fff;border-color:var(--accent);cursor:pointer}
+button.small{background:transparent;color:var(--sub);border-color:var(--line);padding:2px 8px;font-size:.8rem}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+form .row{display:flex;gap:8px;margin-bottom:8px}
+.hp{position:absolute;left:-9999px}
+.body{white-space:pre-wrap;word-break:break-word;margin:10px 0}
+.cmt{padding:10px 0;border-top:1px solid var(--line)}
+.cmt .who{font-size:.82rem;color:var(--sub);display:flex;justify-content:space-between;align-items:center}
+.msg{color:var(--sub);padding:8px 0}
+.err{color:#d6336c}
+.note{font-size:.8rem;color:var(--sub);margin:4px 0 0}
+</style>
+</head>
+<body>
+<header><div><a href="#/">방송 게시판</a></div></header>
+<main id="app"></main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+// ▼▼ 여기 두 줄만 네 값으로 바꿔 (이전 파일에 쓰던 값 그대로) ▼▼
+const SUPABASE_URL = 'https://hzbaqmfcbzfgoepirheh.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_IXLqVMZvjj0s_An6HqErIg_t0p-uHnG';
+// ▲▲ secret 키는 절대 넣지 마 ▲▲
+
+const app = document.getElementById('app');
+let db = null;
+try { db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY); } catch (e) {}
+
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v);
+  }
+  kids.flat().forEach(c => n.append(c instanceof Node ? c : document.createTextNode(c)));
+  return n;
+}
+const fmt = s => new Date(s).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const show = (...nodes) => { app.replaceChildren(...nodes); window.scrollTo(0, 0); };
+const msg = (t, cls = '') => el('p', { class: 'msg ' + cls }, t);
+const errText = e => (e && e.message) ? e.message : '요청에 실패했어요. 잠시 뒤 다시 시도해 주세요.';
+function savedNick() { try { return localStorage.getItem('nick') || ''; } catch (e) { return ''; } }
+function saveNick(v) { try { localStorage.setItem('nick', v); } catch (e) {} }
+
+// 글/댓글 입력 폼 (비회원: 닉네임 + 삭제용 비밀번호)
+function writeForm(isPost, onSubmit) {
+  const nick = el('input', { type: 'text', placeholder: '닉네임', maxlength: '20', value: savedNick(), 'aria-label': '닉네임', required: '' });
+  const pw = el('input', { type: 'password', placeholder: '삭제 비밀번호 (4~30자)', maxlength: '30', 'aria-label': '삭제 비밀번호', autocomplete: 'new-password', required: '' });
+  const title = isPost ? el('input', { type: 'text', placeholder: '제목', maxlength: '100', 'aria-label': '제목', required: '' }) : null;
+  const text = el('textarea', { placeholder: isPost ? '내용' : '댓글을 입력하세요', maxlength: isPost ? '5000' : '1000', 'aria-label': '내용', required: '' });
+  const trap = el('input', { class: 'hp', type: 'text', tabindex: '-1', autocomplete: 'off', 'aria-hidden': 'true' });
+  const status = el('span', { class: 'meta' });
+  const btn = el('button', { type: 'submit' }, '등록');
+  return el('form', {
+    onsubmit: async e => {
+      e.preventDefault();
+      if (trap.value) return;
+      btn.disabled = true; status.textContent = '등록 중...';
+      try {
+        saveNick(nick.value.trim());
+        await onSubmit({ nickname: nick.value, title: title ? title.value : null, content: text.value, password: pw.value });
+      } catch (err) {
+        status.textContent = errText(err);
+        console.error(err);
+        btn.disabled = false;
+      }
+    }
+  },
+    el('div', { class: 'row' }, nick, pw),
+    title ? el('div', { class: 'row' }, title) : '',
+    el('div', { class: 'row' }, text), trap,
+    el('div', { class: 'row', style: 'align-items:center' }, btn, status),
+    el('p', { class: 'note' }, '링크(http, www)는 넣을 수 없어요. 비밀번호를 잊으면 글을 지울 수 없어요.')
+  );
+}
+
+async function askDelete(fn, args, after) {
+  const pw = prompt('글을 쓸 때 정한 삭제 비밀번호를 입력하세요.');
+  if (pw === null) return;
+  const r = await db.rpc(fn, { ...args, p_password: pw });
+  if (r.error) return alert(errText(r.error));
+  after();
+}
+
+async function viewBoards() {
+  show(msg('불러오는 중...'));
+  const { data, error } = await db.from('boards').select('*').order('id');
+  if (error) { console.error(error); return show(msg('게시판을 불러오지 못했어요: ' + error.message, 'err')); }
+  const list = el('div', { class: 'list' }, data.map(b =>
+    el('a', { class: 'item', href: '#/b/' + encodeURIComponent(b.slug) },
+      el('div', {}, el('strong', {}, b.name), el('div', { class: 'desc' }, b.description || '')))));
+  show(el('div', { class: 'card' }, el('h2', {}, '게시판'), list));
+}
+
+async function viewBoard(slug) {
+  show(msg('불러오는 중...'));
+  const b = await db.from('boards').select('*').eq('slug', slug).maybeSingle();
+  if (b.error || !b.data) return show(msg('없는 게시판이에요.', 'err'));
+  const board = b.data;
+  const p = await db.from('posts').select('id,title,nickname,created_at').eq('board_id', board.id)
+    .order('created_at', { ascending: false }).limit(50);
+  if (p.error) return show(msg('글을 불러오지 못했어요.', 'err'));
+  const list = p.data.length
+    ? el('div', { class: 'list' }, p.data.map(x =>
+        el('a', { class: 'item', href: '#/p/' + x.id }, el('span', {}, x.title), el('span', { class: 'meta' }, `${x.nickname} · ${fmt(x.created_at)}`))))
+    : msg('아직 글이 없어요. 첫 글을 써 보세요.');
+  const form = writeForm(true, async v => {
+    const r = await db.rpc('create_post', { p_board_id: board.id, p_nickname: v.nickname, p_title: v.title, p_content: v.content, p_password: v.password });
+    if (r.error) throw r.error;
+    location.hash = '#/p/' + r.data;
+  });
+  show(
+    el('p', {}, el('a', { href: '#/' }, '← 게시판 목록')),
+    el('div', { class: 'card' }, el('h2', {}, board.name), list),
+    el('div', { class: 'card' }, el('h2', {}, '글쓰기'), form)
+  );
+}
+
+async function viewPost(id) {
+  show(msg('불러오는 중...'));
+  const r = await db.from('posts').select('*, boards(slug,name)').eq('id', id).maybeSingle();
+  if (r.error || !r.data) return show(msg('없는 글이에요.', 'err'));
+  const post = r.data;
+  const c = await db.from('comments').select('*').eq('post_id', post.id).order('created_at');
+  const comments = c.error ? [msg('댓글을 불러오지 못했어요.', 'err')]
+    : c.data.length ? c.data.map(x => el('div', { class: 'cmt' },
+        el('div', { class: 'who' }, el('span', {}, `${x.nickname} · ${fmt(x.created_at)}`),
+          el('button', { class: 'small', type: 'button', onclick: () => askDelete('delete_comment', { p_comment_id: x.id }, () => viewPost(id)) }, '삭제')),
+        el('div', { class: 'body' }, x.content)))
+    : [msg('아직 댓글이 없어요.')];
+  const form = writeForm(false, async v => {
+    const ins = await db.rpc('create_comment', { p_post_id: post.id, p_nickname: v.nickname, p_content: v.content, p_password: v.password });
+    if (ins.error) throw ins.error;
+    viewPost(id);
+  });
+  const boardHash = '#/b/' + encodeURIComponent(post.boards.slug);
+  show(
+    el('p', {}, el('a', { href: boardHash }, '← ' + post.boards.name)),
+    el('div', { class: 'card' }, el('h2', {}, post.title),
+      el('div', { class: 'meta' }, `${post.nickname} · ${fmt(post.created_at)} `,
+        el('button', { class: 'small', type: 'button', onclick: () => askDelete('delete_post', { p_post_id: post.id }, () => { location.hash = boardHash; }) }, '삭제')),
+      el('div', { class: 'body' }, post.content)),
+    el('div', { class: 'card' }, el('h2', {}, `댓글 ${c.data ? c.data.length : ''}`), comments, form)
+  );
+}
+
+function route() {
+  if (!db || SUPABASE_URL.startsWith('여기에') || SUPABASE_KEY.startsWith('여기에'))
+    return show(msg('index.html 위쪽의 SUPABASE_URL과 SUPABASE_KEY를 네 값으로 바꿔 주세요.', 'err'));
+  const h = location.hash.replace(/^#\/?/, '');
+  const [kind, arg] = h.split('/');
+  if (kind === 'b' && arg) viewBoard(decodeURIComponent(arg));
+  else if (kind === 'p' && /^\d+$/.test(arg || '')) viewPost(arg);
+  else viewBoards();
+}
+window.addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>
